@@ -2408,6 +2408,55 @@ pub fn import_host_block(
     }
 }
 
+/// A Shared block backed by an Android `AHardwareBuffer` (`AHARDWAREBUFFER_FORMAT_BLOB`),
+/// mirroring [`import_host_block`]: imports `buffer` into `device` via
+/// `VK_ANDROID_external_memory_android_hardware_buffer` and registers `mapping` (when supplied)
+/// in [`HostMappings`] until rt frees the import and runs `release`.
+///
+/// # Safety
+///
+/// As `metal2vulkan_runtime::Device::import_android_hardware_buffer`: `buffer` must be a valid,
+/// live `AHardwareBuffer` of at least `len` bytes whose reference stays held until `release` runs
+/// after rt frees the import and retires all referencing command buffers. If `mapping` is `Some`,
+/// it must remain valid for the same lifetime.
+#[cfg(target_os = "android")]
+pub unsafe fn import_android_hardware_buffer_block(
+    device: &RtObj<RtDevice>,
+    buffer: NonNull<ash::vk::AHardwareBuffer>,
+    mapping: Option<NonNull<u8>>,
+    len: u64,
+    release: Option<Box<dyn FnOnce() + Send>>,
+) -> Result<(rt::Block, u32), String> {
+    let mapped = device.known_blocks().mapped.clone();
+    let id = Arc::new(OnceLock::new());
+    let id_for_release = Arc::clone(&id);
+    let mapped_for_release = mapped.clone();
+    let wrapped_release: Box<dyn FnOnce() + Send> = Box::new(move || {
+        if let Some(block_id) = id_for_release.get() {
+            mapped_for_release.0.lock().remove(block_id);
+        }
+        if let Some(on_release) = release {
+            on_release();
+        }
+    });
+    // SAFETY: caller guarantees `buffer` (and optional `mapping`) remain valid until `release`
+    // runs after rt frees the import and retires all referencing command buffers.
+    match unsafe {
+        device
+            .rt()
+            .import_android_hardware_buffer(buffer, len, Some(wrapped_release))
+    } {
+        Ok((block, memory_type)) => {
+            let _ = id.set(block.id);
+            if let Some(first) = mapping {
+                mapped.0.lock().insert(block.id, first);
+            }
+            Ok((block, memory_type))
+        }
+        Err(refusal) => Err(format!("metal2vulkan-runtime refused AHB import: {refusal}")),
+    }
+}
+
 /// [`dma_buf`]'s import of `pages`, the `len` bytes of whole pages at their address, for `sel`,
 /// where one dma-buf does not hold them, as `too_large` says: rt's import of several dma-bufs of
 /// the files behind them, cut at rt's granule and the last padded, bound behind one buffer (rt's

@@ -97,6 +97,8 @@ use crate::core::sync::Mutex;
 use crate::os::{OsClock, OsThreads, OsVm};
 
 pub use blit::RtBlitEncoder;
+#[cfg(target_os = "android")]
+pub use buffer::import_android_hardware_buffer_block;
 #[cfg(target_os = "linux")]
 pub use buffer::import_host_block;
 pub use buffer::{KnownBlocks, RestoreFence, RtBuffer, import_known, pages_memory_kind};
